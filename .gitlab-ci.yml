@@ -1,0 +1,59 @@
+image: nbxmpp-master:latest
+
+stages:
+  - test
+  - build
+  - deploy
+
+test-ruff:
+  stage: test
+  rules:
+    - changes:
+      - "**/*.py"
+  script:
+    - pip3 install ruff
+    - ruff .
+  interruptible: true
+
+test-isort:
+  stage: test
+  rules:
+    - changes:
+      - "**/*.py"
+  script:
+    - pip3 install isort
+    - isort --check .
+  interruptible: true
+
+test-black:
+  stage: test
+  rules:
+    - changes:
+      - "**/*.py"
+  script:
+    - pip3 install black
+    - black --check .
+  interruptible: true
+
+build-linux:
+  stage: build
+  dependencies: []
+  script:
+    - pip install build
+    - python3 -m build
+
+  artifacts:
+    name: "nbxmpp-client-$CI_COMMIT_SHA"
+    expire_in: 1 week
+    paths:
+      - dist/nbxmpp-client*.tar.gz
+      - dist/nbxmpp-client*.whl
+
+deploy-pypi:
+  stage: deploy
+  dependencies:
+    - "build-linux"
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  script:
+    - python3 .ci/deploy.py
