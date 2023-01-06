@@ -46,8 +46,8 @@ build-linux:
     name: "nbxmpp-client-$CI_COMMIT_SHA"
     expire_in: 1 week
     paths:
-      - dist/nbxmpp-client*.tar.gz
-      - dist/nbxmpp-client*.whl
+      - dist/nbxmpp*.tar.gz
+      - dist/nbxmpp*.whl
 
 deploy-pypi:
   stage: deploy
