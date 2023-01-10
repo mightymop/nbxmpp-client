@@ -1,11 +1,19 @@
+from typing import Any
+
 import json
 import logging
 import os
+import sys
+import time
+from enum import IntEnum
 from pathlib import Path
 
 import nbxmpp
+from gi.repository import Adw
 from gi.repository import GLib
+from gi.repository import GObject
 from gi.repository import Gtk
+from gi.repository import GtkSource
 from nbxmpp.client import Client
 from nbxmpp.const import ConnectionProtocol
 from nbxmpp.const import ConnectionType
@@ -16,71 +24,219 @@ from nbxmpp.protocol import JID
 from nbxmpp.structs import ProxyData
 from nbxmpp.structs import StanzaHandler
 
-from .util.builder import Builder
+from .util import at_the_end
+from .util import scroll_to_end
 
 logging.basicConfig(
     format="%(levelname)-9s: %(message)s", level="INFO", datefmt="%H:%M:%S"
 )
 
 
-class StanzaRow(Gtk.ListBoxRow):
-    def __init__(self, stanza, incoming):
-        Gtk.ListBoxRow.__init__(self)
-        color = "red" if incoming else "blue"
-        if isinstance(stanza, bytes):
-            stanza = str(stanza)
-        if not isinstance(stanza, str):
-            stanza = stanza.__str__(fancy=True)
-        stanza = GLib.markup_escape_text(stanza)
-        label = Gtk.Label()
-        label.set_markup('<span foreground="%s">%s</span>' % (color, stanza))
-        label.set_xalign(0)
-        label.set_halign(Gtk.Align.START)
-        self.add(label)
-        self.show_all()
+class ProxyType(IntEnum):
+    SOCKS5 = 0
 
 
-class TestClient(Gtk.Window):
-    def __init__(self):
-        Gtk.Window.__init__(self, title="Test Client")
-        self.set_default_size(500, 500)
+class TestClient(Adw.ApplicationWindow):
+    def __init__(self, application: Adw.Application) -> None:
+        Adw.ApplicationWindow.__init__(
+            self, title="Test Client for nbxmpp", application=application
+        )
+        self.set_default_size(1200, -1)
 
-        self._builder = Builder("client.ui")
-        self._builder.connect_signals(self)
-
-        self.add(self._builder.grid)
+        self._build_gui()
 
         self._client = None
-        self._scroll_timeout = None
         self._create_paths()
         self._load_config()
 
-    def _create_client(self):
+    def _build_gui(self) -> None:
+        toggle_pane_button = Gtk.ToggleButton()
+        toggle_pane_button.set_icon_name("sidebar-show-symbolic")
+        header_bar = Adw.HeaderBar()
+        header_bar.pack_start(toggle_pane_button)
+
+        self._xmpp_address = Adw.EntryRow(title="XMPP Address")
+        self._password = Adw.PasswordEntryRow(title="Password")
+
+        save_button = Gtk.Button.new_from_icon_name("document-save-symbolic")
+        save_button.set_tooltip_text("Save all settings")
+        save_button.connect("clicked", self._on_save_clicked)
+
+        credentials_group = Adw.PreferencesGroup(title="Account Credentials")
+        credentials_group.set_header_suffix(save_button)
+        credentials_group.add(self._xmpp_address)
+        credentials_group.add(self._password)
+
+        type_model = Gtk.StringList.new(["SOCKS5"])
+        self._proxy_type = Adw.ComboRow(title="Type")
+        self._proxy_type.set_model(type_model)
+        self._proxy_host = Adw.EntryRow(title="Host/IP")
+        self._proxy_port = Adw.EntryRow(title="Port")
+        self._proxy_username = Adw.EntryRow(title="Username")
+        self._proxy_password = Adw.PasswordEntryRow(title="Password")
+
+        proxy_expander = Adw.ExpanderRow(title="Proxy Settings")
+        proxy_expander.add_row(self._proxy_type)
+        proxy_expander.add_row(self._proxy_host)
+        proxy_expander.add_row(self._proxy_port)
+        proxy_expander.add_row(self._proxy_username)
+        proxy_expander.add_row(self._proxy_password)
+
+        proxy_group = Adw.PreferencesGroup(title="Proxy")
+        proxy_group.add(proxy_expander)
+
+        self._con_direct_tls = Gtk.Switch(valign=Gtk.Align.CENTER)
+        con_direct_tls = Adw.ActionRow(title="DIRECT TLS")
+        con_direct_tls.add_suffix(self._con_direct_tls)
+        con_direct_tls.set_activatable_widget(self._con_direct_tls)
+
+        self._con_start_tls = Gtk.Switch(valign=Gtk.Align.CENTER)
+        con_start_tls = Adw.ActionRow(title="START TLS")
+        con_start_tls.add_suffix(self._con_start_tls)
+        con_start_tls.set_activatable_widget(self._con_start_tls)
+
+        self._con_plain = Gtk.Switch(valign=Gtk.Align.CENTER)
+        con_plain = Adw.ActionRow(title="PLAIN")
+        con_plain.add_suffix(self._con_plain)
+        con_plain.set_activatable_widget(self._con_plain)
+
+        connection_type_group = Adw.PreferencesGroup(title="Connection Type")
+        connection_type_group.add(con_direct_tls)
+        connection_type_group.add(con_start_tls)
+        connection_type_group.add(con_plain)
+
+        self._con_tcp = Gtk.Switch(valign=Gtk.Align.CENTER)
+        con_tcp = Adw.ActionRow(title="TCP")
+        con_tcp.add_suffix(self._con_tcp)
+        con_tcp.set_activatable_widget(self._con_tcp)
+
+        self._con_websocket = Gtk.Switch(valign=Gtk.Align.CENTER)
+        con_websocket = Adw.ActionRow(title="WEBSOCKET")
+        con_websocket.add_suffix(self._con_websocket)
+        con_websocket.set_activatable_widget(self._con_websocket)
+
+        connection_protocol_group = Adw.PreferencesGroup(title="Connection Protocol")
+        connection_protocol_group.add(con_tcp)
+        connection_protocol_group.add(con_websocket)
+
+        mode_model = Gtk.StringList.new(["Client", "Login", "Register", "Anonymous"])
+        self._con_mode = Adw.ComboRow(title="Mode")
+        self._con_mode.set_model(mode_model)
+
+        connection_mode_group = Adw.PreferencesGroup(title="Connection Mode")
+        connection_mode_group.add(self._con_mode)
+
+        pref_page = Adw.PreferencesPage()
+        pref_page.set_hexpand_set(True)
+        pref_page.add(credentials_group)
+        pref_page.add(proxy_group)
+        pref_page.add(connection_type_group)
+        pref_page.add(connection_protocol_group)
+        pref_page.add(connection_mode_group)
+
+        connect_button = Gtk.Button(label="Connect")
+        connect_button.connect("clicked", self._on_connect_clicked)
+        connect_button.get_style_context().add_class("suggested-action")
+        disconnect_button = Gtk.Button(label="Disconnect")
+        disconnect_button.connect("clicked", self._on_disconnect_clicked)
+        disconnect_button.get_style_context().add_class("destructive-action")
+        reconnect_button = Gtk.Button(label="Reconnect")
+        reconnect_button.connect("clicked", self._on_reconnect_clicked)
+        clear_button = Gtk.Button(label="Clear")
+        clear_button.set_tooltip_text("Clear XML output window")
+        clear_button.connect("clicked", self._on_clear_clicked)
+
+        button_box = Gtk.Box(
+            spacing=12,
+            halign=Gtk.Align.CENTER,
+            margin_start=24,
+            margin_end=24,
+            margin_bottom=24,
+        )
+        button_box.append(connect_button)
+        button_box.append(disconnect_button)
+        button_box.append(reconnect_button)
+        button_box.append(clear_button)
+
+        left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        left_box.append(pref_page)
+        left_box.append(button_box)
+
+        self._xml_view = GtkSource.View()
+        self._xml_view.set_editable(False)
+        self._xml_view.set_monospace(True)
+        self._xml_view.set_top_margin(6)
+        self._xml_view.set_bottom_margin(6)
+        self._xml_view.set_left_margin(6)
+        self._xml_view.set_right_margin(6)
+        tags = [
+            "incoming",
+            "outgoing",
+        ]
+        buffer_ = self._xml_view.get_buffer()
+        for tag_name in tags:
+            buffer_.create_tag(tag_name)
+
+        source_manager = GtkSource.LanguageManager.get_default()
+        lang = source_manager.get_language("xml")
+        self._xml_view.get_buffer().set_language(lang)
+
+        style_scheme_manager = GtkSource.StyleSchemeManager.get_default()
+        dark = style_scheme_manager.get_scheme("solarized-dark")
+        self._xml_view.get_buffer().set_style_scheme(dark)
+
+        self._scrolled_win = Gtk.ScrolledWindow()
+        self._scrolled_win.set_hexpand(True)
+        self._scrolled_win.set_min_content_width(600)
+        self._scrolled_win.set_child(self._xml_view)
+
+        flap = Adw.Flap()
+        flap.bind_property(
+            "reveal-flap",
+            toggle_pane_button,
+            "active",
+            GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.BIDIRECTIONAL,
+        )
+        flap.set_separator(Gtk.Separator())
+        flap.set_flap(left_box)
+        flap.set_content(self._scrolled_win)
+
+        self._toast_overlay = Adw.ToastOverlay()
+        self._toast_overlay.set_child(flap)
+
+        window_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        window_box.append(header_bar)
+        window_box.append(self._toast_overlay)
+
+        self.set_content(window_box)
+
+    def _create_client(self) -> None:
         self._client = Client(log_context="TEST")
         self._client.set_domain(self.address.domain)
         self._client.set_username(self.address.localpart)
         self._client.set_resource("test")
         self._client.set_http_session(HTTPSession())
 
-        proxy_ip = self._builder.proxy_ip.get_text()
-        if proxy_ip:
-            proxy_port = int(self._builder.proxy_port.get_text())
-            proxy_host = "%s:%s" % (proxy_ip, proxy_port)
+        proxy_host = self._proxy_host.get_text()
+        if proxy_host:
+            proxy_port = int(self._proxy_port.get_text())
+            proxy_host = "%s:%s" % (proxy_host, proxy_port)
             proxy = ProxyData(
-                self._builder.proxy_type.get_active_text().lower(),
+                self._proxy_type.get_selected_item().get_string().lower(),
                 proxy_host,
-                self._builder.proxy_username.get_text() or None,
-                self._builder.proxy_password.get_text() or None,
+                self._proxy_username.get_text() or None,
+                self._proxy_password.get_text() or None,
             )
             self._client.set_proxy(proxy)
 
-        if self._builder.login_mode.get_active():
+        con_mode = self._con_mode.get_selected_item().get_string()
+        if con_mode == "Login":
             self._client.set_mode(Mode.LOGIN_TEST)
-        elif self._builder.client_mode.get_active():
+        elif con_mode == "Client":
             self._client.set_mode(Mode.CLIENT)
-        elif self._builder.register_mode.get_active():
+        elif con_mode == "Register":
             self._client.set_mode(Mode.REGISTER)
-        elif self._builder.anon_mode.get_active():
+        elif con_mode == "Anonymous":
             self._client.set_mode(Mode.ANONYMOUS_TEST)
         else:
             raise ValueError("No mode selected")
@@ -103,32 +259,16 @@ class TestClient(Gtk.Window):
         self._client.register_handler(StanzaHandler("message", self._on_message))
 
     @property
-    def password(self):
-        return self._builder.password.get_text()
+    def password(self) -> str:
+        return self._password.get_text()
 
     @property
-    def address(self):
-        return JID.from_string(self._builder.address.get_text())
+    def address(self) -> JID:
+        return JID.from_string(self._xmpp_address.get_text())
 
-    @property
-    def xml_box(self):
-        return self._builder.xml_box
-
-    def scroll_to_end(self):
-        adj_v = self._builder.scrolledwin.get_vadjustment()
-        if adj_v is None:
-            # This can happen when the Widget is already destroyed when called
-            # from GLib.idle_add
-            self._scroll_timeout = None
-            return
-        max_scroll_pos = adj_v.get_upper() - adj_v.get_page_size()
-        adj_v.set_value(max_scroll_pos)
-
-        adj_h = self._builder.scrolledwin.get_hadjustment()
-        adj_h.set_value(0)
-        self._scroll_timeout = None
-
-    def _on_signal(self, _client, signal_name, *args, **kwargs):
+    def _on_signal(
+        self, _client: Client, signal_name: str, *args: Any, **kwargs: Any
+    ) -> None:
         logging.info("%s, Error: %s", signal_name, self._client.get_error())
         if signal_name == "disconnected":
             if self._client.get_error() is None:
@@ -138,27 +278,40 @@ class TestClient(Gtk.Window):
                 self._client.set_ignore_tls_errors(True)
                 self._client.connect()
 
-    def _on_connected(self, _client, _signal_name):
+    def _on_connected(self, _client: Client, _signal_name: str) -> None:
         self.send_presence()
 
     def _on_message(self, _stream, stanza, _properties):
         logging.info("Message received")
         logging.info(stanza.getBody())
 
-    def _on_stanza_sent(self, _stream, _signal_name, data):
-        self.xml_box.add(StanzaRow(data, False))
-        self._add_scroll_timeout()
+    def _on_stanza_sent(self, _stream, _signal_name, stanza):
+        self._print_stanza(stanza, "outgoing")
 
-    def _on_stanza_received(self, _stream, _signal_name, data):
-        self.xml_box.add(StanzaRow(data, True))
-        self._add_scroll_timeout()
+    def _on_stanza_received(self, _stream, _signal_name, stanza):
+        self._print_stanza(stanza, "incoming")
 
-    def _add_scroll_timeout(self):
-        if self._scroll_timeout is not None:
-            return
-        self._scroll_timeout = GLib.timeout_add(50, self.scroll_to_end)
+    def _print_stanza(self, stanza, direction: str) -> None:
 
-    def _connect_clicked(self, *args):
+        if isinstance(stanza, bytes):
+            stanza = str(stanza)
+        if not isinstance(stanza, str):
+            stanza = stanza.__str__(fancy=True)
+
+        is_at_the_end = at_the_end(self._scrolled_win)
+
+        buffer_ = self._xml_view.get_buffer()
+        end_iter = buffer_.get_end_iter()
+
+        stanza = "<!-- {direction} {time} -->\n{stanza}\n\n".format(
+            direction=direction.capitalize(), time=time.strftime("%c"), stanza=stanza
+        )
+        buffer_.insert_with_tags_by_name(end_iter, stanza, direction)
+
+        if is_at_the_end:
+            GLib.idle_add(scroll_to_end, self._scrolled_win)
+
+    def _on_connect_clicked(self, _button: Gtk.Button) -> None:
         if self._client is not None:
             self._client.destroy()
 
@@ -166,56 +319,58 @@ class TestClient(Gtk.Window):
 
         self._client.connect()
 
-    def _disconnect_clicked(self, *args):
+    def _on_disconnect_clicked(self, _button: Gtk.Button) -> None:
         if self._client is not None:
             self._client.disconnect()
 
-    def _clear_clicked(self, *args):
-        self.xml_box.foreach(self._remove)
+    def _on_clear_clicked(self, _button: Gtk.Button) -> None:
+        self._xml_view.get_buffer().set_text("")
 
-    def _on_reconnect_clicked(self, *args):
-        if self._client is not None:
-            self._client.reconnect()
+    def _on_reconnect_clicked(self, _button: Gtk.Button) -> None:
+        # TODO
+        self._toast_overlay.add_toast(Adw.Toast.new("Not implemented"))
 
-    def _get_connection_types(self):
-        types = []
-        if self._builder.directtls.get_active():
+    def _get_connection_types(self) -> list[ConnectionType]:
+        types: list[ConnectionType] = []
+        if self._con_direct_tls.get_active():
             types.append(ConnectionType.DIRECT_TLS)
-        if self._builder.starttls.get_active():
+        if self._con_start_tls.get_active():
             types.append(ConnectionType.START_TLS)
-        if self._builder.plain.get_active():
+        if self._con_plain.get_active():
             types.append(ConnectionType.PLAIN)
         return types
 
-    def _get_connection_protocols(self):
-        protocols = []
-        if self._builder.tcp.get_active():
+    def _get_connection_protocols(self) -> list[ConnectionProtocol]:
+        protocols: list[ConnectionProtocol] = []
+        if self._con_tcp.get_active():
             protocols.append(ConnectionProtocol.TCP)
-        if self._builder.websocket.get_active():
+        if self._con_websocket.get_active():
             protocols.append(ConnectionProtocol.WEBSOCKET)
         return protocols
 
-    def _on_save_clicked(self, *args):
-        data = {}
-        data["jid"] = self._builder.address.get_text()
-        data["password"] = self._builder.password.get_text()
-        data["proxy_type"] = self._builder.proxy_type.get_active_text()
-        data["proxy_ip"] = self._builder.proxy_ip.get_text()
-        data["proxy_port"] = self._builder.proxy_port.get_text()
-        data["proxy_username"] = self._builder.proxy_username.get_text()
-        data["proxy_password"] = self._builder.proxy_password.get_text()
+    def _on_save_clicked(self, _button: Gtk.Button) -> None:
+        data: dict[str, str] = {}
+        data["jid"] = self._xmpp_address.get_text()
+        data["password"] = self._password.get_text()
+        data["proxy_type"] = self._proxy_type.get_selected_item().get_string()
+        data["proxy_host"] = self._proxy_host.get_text()
+        data["proxy_port"] = self._proxy_port.get_text()
+        data["proxy_username"] = self._proxy_username.get_text()
+        data["proxy_password"] = self._proxy_password.get_text()
 
-        data["directtls"] = self._builder.directtls.get_active()
-        data["starttls"] = self._builder.starttls.get_active()
-        data["plain"] = self._builder.plain.get_active()
-        data["tcp"] = self._builder.tcp.get_active()
-        data["websocket"] = self._builder.websocket.get_active()
+        data["directtls"] = self._con_direct_tls.get_active()
+        data["starttls"] = self._con_start_tls.get_active()
+        data["plain"] = self._con_plain.get_active()
+        data["tcp"] = self._con_tcp.get_active()
+        data["websocket"] = self._con_websocket.get_active()
 
         path = self._get_config_dir() / "config"
         with path.open("w") as fp:
             json.dump(data, fp)
 
-    def _load_config(self):
+        self._toast_overlay.add_toast(Adw.Toast.new("Settings saved"))
+
+    def _load_config(self) -> None:
         path = self._get_config_dir() / "config"
         if not path.exists():
             return
@@ -223,23 +378,25 @@ class TestClient(Gtk.Window):
         with path.open("r") as fp:
             data = json.load(fp)
 
-        self._builder.address.set_text(data.get("jid", ""))
-        self._builder.password.set_text(data.get("password", ""))
-        self._builder.proxy_type.set_active_id(data.get("proxy_type", "HTTP"))
-        self._builder.proxy_ip.set_text(data.get("proxy_ip", ""))
-        self._builder.proxy_port.set_text(data.get("proxy_port", ""))
-        self._builder.proxy_username.set_text(data.get("proxy_username", ""))
-        self._builder.proxy_password.set_text(data.get("proxy_password", ""))
+        self._xmpp_address.set_text(data.get("jid", ""))
+        self._password.set_text(data.get("password", ""))
 
-        self._builder.directtls.set_active(data.get("directtls", False))
-        self._builder.starttls.set_active(data.get("starttls", False))
-        self._builder.plain.set_active(data.get("plain", False))
-        self._builder.tcp.set_active(data.get("tcp", False))
-        self._builder.websocket.set_active(data.get("websocket", False))
+        stored_type = data.get("proxy_type", "SOCKS5")
+        self._proxy_type.set_selected(ProxyType[stored_type].value)
+        self._proxy_host.set_text(data.get("proxy_host", ""))
+        self._proxy_port.set_text(data.get("proxy_port", ""))
+        self._proxy_username.set_text(data.get("proxy_username", ""))
+        self._proxy_password.set_text(data.get("proxy_password", ""))
+
+        self._con_direct_tls.set_active(data.get("directtls", False))
+        self._con_start_tls.set_active(data.get("starttls", False))
+        self._con_plain.set_active(data.get("plain", False))
+        self._con_tcp.set_active(data.get("tcp", False))
+        self._con_websocket.set_active(data.get("websocket", False))
 
     @staticmethod
-    def _get_config_dir():
-        if os.name == "nt":
+    def _get_config_dir() -> Path:
+        if sys.platform == "win32":
             return Path(os.path.join(os.environ["appdata"], "nbxmpp"))
 
         expand = os.path.expanduser
@@ -248,7 +405,7 @@ class TestClient(Gtk.Window):
             base = expand("~/.config")
         return Path(os.path.join(base, "nbxmpp"))
 
-    def _create_paths(self):
+    def _create_paths(self) -> None:
         path_ = self._get_config_dir()
         if not path_.exists():
             for parent_path in reversed(path_.parents):
@@ -261,10 +418,6 @@ class TestClient(Gtk.Window):
             logging.info("creating %s directory", path_)
             path_.mkdir(mode=0o700)
 
-    def _remove(self, item):
-        self.xml_box.remove(item)
-        item.destroy()
-
-    def send_presence(self):
+    def send_presence(self) -> None:
         presence = nbxmpp.Presence()
         self._client.send_stanza(presence)

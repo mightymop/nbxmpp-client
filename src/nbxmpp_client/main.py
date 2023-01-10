@@ -1,10 +1,21 @@
-from gi.repository import Gtk
+import signal
+import sys
+from types import FrameType
 
-from .client import TestClient
+from .application import App
 
 
 def run() -> None:
-    win = TestClient()
-    win.connect("delete-event", Gtk.main_quit)
-    win.show_all()
-    Gtk.main()
+    application = App()
+
+    def sigint_cb(num: int, stack: FrameType | None) -> None:
+        print(" SIGINT/SIGTERM received")  # noqa: T201
+        application.quit()
+
+    # ^C exits the application normally
+    signal.signal(signal.SIGINT, sigint_cb)
+    signal.signal(signal.SIGTERM, sigint_cb)
+    if sys.platform != "win32":
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+
+    application.run(sys.argv)
