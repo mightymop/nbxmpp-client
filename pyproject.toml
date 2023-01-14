@@ -95,6 +95,7 @@ select = [
 
 ignore = [
   "EM101",  # Exception must not use a string literal, assign to variable first
+  "PLR2004",  # Magic number used in comparison, consider replacing 'x' with a constant variable
 ]
 
 exclude = [
