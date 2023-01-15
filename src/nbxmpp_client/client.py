@@ -1,4 +1,5 @@
 from typing import Any
+from typing import cast
 
 import json
 import logging
@@ -221,15 +222,19 @@ class TestClient(Adw.ApplicationWindow):
         if proxy_host:
             proxy_port = int(self._proxy_port.get_text())
             proxy_host = "%s:%s" % (proxy_host, proxy_port)
+            selected_proxy_type = cast(
+                Gtk.StringObject, self._proxy_type.get_selected_item()
+            )
             proxy = ProxyData(
-                self._proxy_type.get_selected_item().get_string().lower(),
+                selected_proxy_type.get_string().lower(),
                 proxy_host,
                 self._proxy_username.get_text() or None,
                 self._proxy_password.get_text() or None,
             )
             self._client.set_proxy(proxy)
 
-        con_mode = self._con_mode.get_selected_item().get_string()
+        selected_con_mode = cast(Gtk.StringObject, self._con_mode.get_selected_item())
+        con_mode = selected_con_mode.get_string()
         if con_mode == "Login":
             self._client.set_mode(Mode.LOGIN_TEST)
         elif con_mode == "Client":
@@ -273,7 +278,7 @@ class TestClient(Adw.ApplicationWindow):
         if signal_name == "disconnected":
             if self._client.get_error() is None:
                 return
-            domain, error, text = self._client.get_error()
+            domain, _error, _text = self._client.get_error()
             if domain == StreamError.BAD_CERTIFICATE:
                 self._client.set_ignore_tls_errors(True)
                 self._client.connect()
@@ -349,10 +354,11 @@ class TestClient(Adw.ApplicationWindow):
         return protocols
 
     def _on_save_clicked(self, _button: Gtk.Button) -> None:
-        data: dict[str, str] = {}
+        data: dict[str, str | bool] = {}
         data["jid"] = self._xmpp_address.get_text()
         data["password"] = self._password.get_text()
-        data["proxy_type"] = self._proxy_type.get_selected_item().get_string()
+        selected_proxy = cast(Gtk.StringObject, self._proxy_type.get_selected_item())
+        data["proxy_type"] = selected_proxy.get_string()
         data["proxy_host"] = self._proxy_host.get_text()
         data["proxy_port"] = self._proxy_port.get_text()
         data["proxy_username"] = self._proxy_username.get_text()
