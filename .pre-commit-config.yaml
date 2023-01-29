@@ -1,10 +1,9 @@
 repos:
   - repo: https://github.com/charliermarsh/ruff-pre-commit
-    rev: v0.0.222
+    rev: v0.0.237
     hooks:
       - id: ruff
         exclude: ".githooks/"
-        args: ["--force-exclude"]
 
   - repo: https://github.com/codespell-project/codespell
     rev: v2.2.2
@@ -15,7 +14,7 @@ repos:
         - tomli
 
   - repo: https://github.com/RobertCraigie/pyright-python
-    rev: v1.1.287
+    rev: v1.1.291
     hooks:
     - id: pyright
       pass_filenames: false
@@ -25,7 +24,7 @@ repos:
       stages: [manual]
 
   - repo: https://github.com/pycqa/isort
-    rev: 5.11.4
+    rev: 5.12.0
     hooks:
       - id: isort
 
