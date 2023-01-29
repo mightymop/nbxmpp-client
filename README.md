@@ -2,6 +2,7 @@
 
 A small GTK test client to test various ways to connect to a server.
 
+[[_TOC_]]
 
 ## Installation
 
