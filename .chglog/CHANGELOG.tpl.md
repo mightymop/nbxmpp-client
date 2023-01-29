@@ -1,5 +1,5 @@
 {{ range .Versions }}
-# project-name {{ .Tag.Name }} ({{ datetime "02 Jan 2006" .Tag.Date }})
+# nbxmpp-client {{ .Tag.Name }} ({{ datetime "02 Jan 2006" .Tag.Date }})
 
 {{ range .CommitGroups -}}
 {{ if .Title }}## {{ .Title }}{{end}}
