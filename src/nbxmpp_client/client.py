@@ -221,7 +221,7 @@ class TestClient(Adw.ApplicationWindow):
         proxy_host = self._proxy_host.get_text()
         if proxy_host:
             proxy_port = int(self._proxy_port.get_text())
-            proxy_host = "%s:%s" % (proxy_host, proxy_port)
+            proxy_host = f"{proxy_host}:{proxy_port}"
             selected_proxy_type = cast(
                 Gtk.StringObject, self._proxy_type.get_selected_item()
             )
